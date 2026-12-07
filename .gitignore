@@ -1,223 +1,199 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[codz]
-*$py.class
 
-# C extensions
-*.so
+from flask import Flask, render_template, request, redirect, url_for, flash, session
+import sqlite3
+from werkzeug.security import generate_password_hash, check_password_hash
+from functools import wraps
 
-# Distribution / packaging
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
+app = Flask(__name__)
+app.secret_key = "roadassist-secret-key"
 
-# PyInstaller
-#   Usually these files are written by a python script from a template
-#   before PyInstaller builds the exe, so as to inject date/other infos into it.
-*.manifest
-*.spec
+def get_db():
+    conn = sqlite3.connect("roadassist.db")
+    conn.row_factory = sqlite3.Row
+    return conn
 
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
+def init_db():
+    with get_db() as db:
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL,
+            role TEXT NOT NULL
+        )
+        """)
 
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py.cover
-*.lcov
-.hypothesis/
-.pytest_cache/
-cover/
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS requests(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            service_type TEXT,
+            vehicle TEXT,
+            location TEXT,
+            description TEXT,
+            status TEXT DEFAULT 'Pending',
+            provider_id INTEGER,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
-# Translations
-*.mo
-*.pot
+def login_required(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        if "user_id" not in session:
+            return redirect(url_for("login"))
+        return f(*args, **kwargs)
+    return wrapper
 
-# Django stuff:
-*.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
+@app.route("/")
+def home():
+    return render_template("index.html")
 
-# Flask stuff:
-instance/
-.webassets-cache
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        name = request.form["name"]
+        email = request.form["email"]
+        password = generate_password_hash(request.form["password"])
+        role = request.form["role"]
 
-# Scrapy stuff:
-.scrapy
+        if role not in ["user", "mechanic", "fuel"]:
+            flash("Invalid role")
+            return redirect(url_for("register"))
 
-# Sphinx documentation
-docs/_build/
+        try:
+            with get_db() as db:
+                db.execute(
+                    "INSERT INTO users(name,email,password,role) VALUES(?,?,?,?)",
+                    (name, email, password, role)
+                )
+            flash("Registration successful!")
+            return redirect(url_for("login"))
+        except sqlite3.IntegrityError:
+            flash("Email already registered")
 
-# PyBuilder
-.pybuilder/
-target/
+    return render_template("register.html")
 
-# Jupyter Notebook
-.ipynb_checkpoints
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = request.form["email"]
+        password = request.form["password"]
 
-# IPython
-profile_default/
-ipython_config.py
+        with get_db() as db:
+            user = db.execute(
+                "SELECT * FROM users WHERE email=?", (email,)
+            ).fetchone()
 
-# pyenv
-#   For a library or package, you might want to ignore these files since the code is
-#   intended to run in multiple environments; otherwise, check them in:
-# .python-version
+        if user and check_password_hash(user["password"], password):
+            session["user_id"] = user["id"]
+            session["name"] = user["name"]
+            session["role"] = user["role"]
+            return redirect(url_for("dashboard"))
 
-# pipenv
-#   According to pypa/pipenv#598, it is recommended to include Pipfile.lock in version control.
-#   However, in case of collaboration, if having platform-specific dependencies or dependencies
-#   having no cross-platform support, pipenv may install dependencies that don't work, or not
-#   install all needed dependencies.
-# Pipfile.lock
+        flash("Invalid email or password")
 
-# uv
-#   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
-#   This is especially recommended for binary packages to ensure reproducibility, and is more
-#   commonly ignored for libraries.
-# uv.lock
+    return render_template("login.html")
 
-# poetry
-#   Similar to Pipfile.lock, it is generally recommended to include poetry.lock in version control.
-#   This is especially recommended for binary packages to ensure reproducibility, and is more
-#   commonly ignored for libraries.
-#   https://python-poetry.org/docs/basic-usage/#commit-your-poetrylock-file-to-version-control
-# poetry.lock
-# poetry.toml
+@app.route("/dashboard")
+@login_required
+def dashboard():
+    with get_db() as db:
+        if session["role"] == "user":
+            rows = db.execute(
+                "SELECT * FROM requests WHERE user_id=? ORDER BY id DESC",
+                (session["user_id"],)
+            ).fetchall()
 
-# pdm
-#   Similar to Pipfile.lock, it is generally recommended to include pdm.lock in version control.
-#   pdm recommends including project-wide configuration in pdm.toml, but excluding .pdm-python.
-#   https://pdm-project.org/en/latest/usage/project/#working-with-version-control
-# pdm.lock
-# pdm.toml
-.pdm-python
-.pdm-build/
+        elif session["role"] == "admin":
+            rows = db.execute(
+                "SELECT * FROM requests ORDER BY id DESC"
+            ).fetchall()
 
-# pixi
-#   Similar to Pipfile.lock, it is generally recommended to include pixi.lock in version control.
-# pixi.lock
-#   Pixi creates a virtual environment in the .pixi directory, just like venv module creates one
-#   in the .venv directory. It is recommended not to include this directory in version control.
-.pixi/*
-!.pixi/config.toml
+        else:
+            rows = db.execute("""
+                SELECT * FROM requests
+                WHERE service_type=?
+                AND (provider_id IS NULL OR provider_id=?)
+                ORDER BY id DESC
+            """, (session["role"], session["user_id"])).fetchall()
 
-# PEP 582; used by e.g. github.com/David-OConnor/pyflow and github.com/pdm-project/pdm
-__pypackages__/
+    return render_template("dashboard.html", requests=rows)
 
-# Celery stuff
-celerybeat-schedule*
-celerybeat.pid
+@app.route("/request", methods=["GET", "POST"])
+@login_required
+def new_request():
+    if session["role"] != "user":
+        return redirect(url_for("dashboard"))
 
-# Redis
-*.rdb
-*.aof
-*.pid
+    if request.method == "POST":
+        with get_db() as db:
+            db.execute("""
+                INSERT INTO requests
+                (user_id,service_type,vehicle,location,description)
+                VALUES(?,?,?,?,?)
+            """, (
+                session["user_id"],
+                request.form["service_type"],
+                request.form["vehicle"],
+                request.form["location"],
+                request.form["description"]
+            ))
 
-# RabbitMQ
-mnesia/
-rabbitmq/
-rabbitmq-data/
+        flash("Assistance request submitted!")
+        return redirect(url_for("dashboard"))
 
-# ActiveMQ
-activemq-data/
+    return render_template("new_request.html")
 
-# SageMath parsed files
-*.sage.py
+@app.route("/claim/<int:request_id>", methods=["POST"])
+@login_required
+def claim_request(request_id):
+    if session["role"] not in ["mechanic", "fuel"]:
+        return redirect(url_for("dashboard"))
 
-# Environments
-.env
-.envrc
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
+    with get_db() as db:
+        db.execute("""
+            UPDATE requests
+            SET provider_id=?, status='Accepted'
+            WHERE id=? AND service_type=? AND provider_id IS NULL
+        """, (session["user_id"], request_id, session["role"]))
 
-# Conda environments
-conda-meta/
+    return redirect(url_for("dashboard"))
 
-# Spyder project settings
-.spyderproject
-.spyproject
+@app.route("/status/<int:request_id>", methods=["POST"])
+@login_required
+def update_status(request_id):
+    if session["role"] not in ["mechanic", "fuel", "admin"]:
+        return redirect(url_for("dashboard"))
 
-# Rope project settings
-.ropeproject
+    status = request.form["status"]
+    allowed = ["Accepted", "In Progress", "Completed", "Cancelled"]
 
-# mkdocs/Zensical documentation
-/site
+    if status not in allowed:
+        return redirect(url_for("dashboard"))
 
-# mypy
-.mypy_cache/
-.dmypy.json
-dmypy.json
+    with get_db() as db:
+        row = db.execute(
+            "SELECT * FROM requests WHERE id=?", (request_id,)
+        ).fetchone()
 
-# Pyre type checker
-.pyre/
+        if row and (
+            session["role"] == "admin"
+            or row["provider_id"] == session["user_id"]
+        ):
+            db.execute(
+                "UPDATE requests SET status=? WHERE id=?",
+                (status, request_id)
+            )
 
-# pytype static type analyzer
-.pytype/
+    return redirect(url_for("dashboard"))
 
-# Cython debug symbols
-cython_debug/
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("home"))
 
-# PyCharm
-#   JetBrains specific template is maintained in a separate JetBrains.gitignore that can
-#   be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore
-#   and can be added to the global gitignore or merged into this file.  For a more nuclear
-#   option (not recommended) you can uncomment the following to ignore the entire idea folder.
-# .idea/
-
-# Abstra
-#   Abstra is an AI-powered process automation framework.
-#   Ignore directories containing user credentials, local state, and settings.
-#   Learn more at https://abstra.io/docs
-.abstra/
-
-# Visual Studio Code
-#   Visual Studio Code specific template is maintained in a separate VisualStudioCode.gitignore that
-#   can be found at https://github.com/github/gitignore/blob/main/Global/VisualStudioCode.gitignore
-#   and can be added to the global gitignore or merged into this file. However, if you prefer, you
-#   could uncomment the following to ignore the entire vscode folder
-# .vscode/
-# Temporary file for partial code execution
-tempCodeRunnerFile.py
-
-# Ruff stuff:
-.ruff_cache/
-
-# PyPI configuration file
-.pypirc
-
-# Marimo
-marimo/_static/
-marimo/_lsp/
-__marimo__/
-
-# Streamlit
-.streamlit/secrets.toml
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
